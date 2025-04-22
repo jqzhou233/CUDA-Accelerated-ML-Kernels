@@ -171,6 +171,7 @@ int main(int argc, char* argv[]) {
     if(kernel_num == 0) {
         printf("Running student sequential SGEMM...\n");
         cudaCheckError(cudaEventRecord(kernelStart));
+        // printf("Test %d\n", M);
         sgemm_sequential(M, K, N, alpha, A, B, beta, out);
         cudaCheckError(cudaEventRecord(kernelStop));
         cudaCheckError(cudaEventSynchronize(kernelStop));

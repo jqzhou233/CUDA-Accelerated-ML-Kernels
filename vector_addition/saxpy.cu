@@ -9,6 +9,10 @@
 // Calculates z = α * x + y
 __global__ void saxpy(size_t n, float a, float* x, float* y, float* z) {
     // TODO (Warm-up, Task 3): Implement!
+    int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index < n){
+        z[index] = a * x[index] + y[index];
+    }
 }
 
 float get_rand_float() {
@@ -85,27 +89,70 @@ int main(int argc, char* argv[]) {
 
     // TODO (Warm-up, Task 1): Allocate memory for arrays d_x, d_y, and d_z on GPU
     float* d_x, *d_y, *d_z;
+    // cudaError_t err;
+
+    cudaCheckError(cudaMalloc((float**)&d_x, N * sizeof(float)));
+    // if (err != cudaSuccess) goto Error1;
+
+    cudaCheckError(cudaMalloc((float**)&d_y, N * sizeof(float)));
+    // if (err != cudaSuccess) goto Error1;
+
+    cudaCheckError(cudaMalloc((float**)&d_z, N * sizeof(float)));
+    // if (err != cudaSuccess) goto Error1;
+
+    // Error1:
+    //     printf("CUDA malloc failed: %s\n", cudaGetErrorString(err));
+        // return -1;
 
     // TODO (Warm-up, Task 1): Copy data from host input arrays to device input arrays
+    cudaCheckError(cudaMemcpy(d_x, x, N * sizeof(float), cudaMemcpyHostToDevice));
+    // if (err != cudaSuccess) goto Error2;
+
+    cudaCheckError(cudaMemcpy(d_y, y, N * sizeof(float), cudaMemcpyHostToDevice));
+    // if (err != cudaSuccess) goto Error2;
+
+    // Error2:
+    //     printf("CUDA input memcpy failed: %s\n", cudaGetErrorString(err));
+        // return -1;
 
     // TODO (Warm-up, Task 2): Set execution configuration parameters
     //      thr_per_blk: number of CUDA threads per grid block
     //      blk_in_grid: number of blocks in grid
-    int thr_per_blk;
-    int blk_in_grid;
+    int thr_per_blk = 512;
+    int blk_in_grid = (N + thr_per_blk - 1) / thr_per_blk;
 
     printf("Running kernel...\n");
     cudaCheckError(cudaEventRecord(kernelStart));
 
     // TODO (Warm-up, Task 2): Launch kernel using specified parameters
 
+    saxpy<<<blk_in_grid, thr_per_blk>>>(N, alpha, d_x, d_y, d_z);
+    
     cudaCheckError(cudaGetLastError());
     cudaCheckError(cudaEventRecord(kernelStop));
     cudaCheckError(cudaEventSynchronize(kernelStop));
 
     // TODO (Warm-up, Task 1): Copy data from device output array to host output array
+    // for (int i = 0; i < N; ++i) {
+    //     z[i] = alpha * x[i] + y[i];        
+    // }
+    cudaCheckError(cudaMemcpy(z, d_z, N * sizeof(float), cudaMemcpyDeviceToHost));
+    // if (err != cudaSuccess){
+    //     printf("CUDA output memcpy failed: %s\n", cudaGetErrorString(err))
+    // }
 
     // TODO (Warm-up, Task 1): Free all device memory
+    cudaCheckError(cudaFree(d_x));
+    // if (err != cudaSuccess) goto Error4;
+
+    cudaCheckError(cudaFree(d_y));
+    // if (err != cudaSuccess) goto Error4;
+
+    cudaCheckError(cudaFree(d_z));
+    // if (err != cudaSuccess) goto Error4;
+
+    // Error4:
+    //     printf("CUDA free failed: %s\n", cudaGetErrorString(err));
 
     // Verify results
     printf("Kernel successfully ran! Checking for correctness...\n");

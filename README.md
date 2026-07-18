@@ -1,197 +1,180 @@
-[![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/R86Zsw65)
-# Conceptual Questions
+# CUDA-Accelerated ML Kernels
 
-## Warm-up: SAXPY
+A collection of CUDA kernels for common machine-learning operations, written to explore how memory access patterns, shared-memory caching, and thread-level tiling affect GPU performance.
 
-1. Suppose that we are performing SAXPY on two vectors of length $N$, with $T$ threads per block and where a single thread performs SAXPY for one entry of the output vector. Derive an expression in terms of $N$ and $T$ for how many thread blocks are needed to perform SAXPY (note that $T$ doesn't necessarily divide $N$!).
+The repository includes standalone programs for:
 
-    <!-- Your answer here --->
+- **SAXPY** — computes `z = alpha * x + y` for FP32 vectors.
+- **SGEMM** — computes `C = alpha * (A @ B) + beta * C` for row-major FP32 matrices, with a CPU reference and five progressively optimized CUDA kernels.
+- **Depthwise Conv1D** — applies same-padded, per-channel 1D convolution to FP32 tensors using short odd-length filters.
 
-2. Recall that our kernel will perform SAXPY for a unique entry of the output vector. Determine an expression, in terms of `gridDim.x`, `blockIdx.x`, `blockDim.x`, and/or `threadIdx.x`, to obtain a unique index into the output vector that the kernel will perform SAXPY for.
+Each executable initializes its own inputs, runs the selected implementation, checks the result against a reference, and reports kernel runtime.
 
-    <!-- Your answer here --->
+## Implementations
 
-3. Research the theoretical memory bandwidths for each of the 3 above transfers for the GPU you are running on. Running the SAXPY kernel (e.g. `./saxpy -n 1024`) will display the name of your GPU model. You can also determine this from the Hydra ID of the GPU (given at the start of your shell prompt in a terminal), which you can match to the corresponding GPU model on [Hydra's webpage](https://cs.brown.edu/about/system/services/hpc/resources/).
+### SAXPY
 
-    We recommend using [this site](https://www.techpowerup.com/gpu-specs/) for researching the specifications of GPUs. *(Hint: The bandwidth of host-to-device and device-to-host transfers is determined by its bus interface. PCIe 3.0 has a bandwidth of 1GB/s per lane, while PCIe 4.0 has a bandwidth of 2GB/s per lane. For a PCIe specification, the number after the x refers to the number of lanes.)*
+The SAXPY program uses a one-dimensional CUDA grid with one thread per output element. It handles input lengths that are not exact multiples of the block size.
 
-    <!-- Your answer here --->
+### SGEMM
 
-4. Determine an expression for the number of bytes that the SAXPY kernel reads from/stores to memory, in terms of $N$, the number of elements in each input vector. Assume the kernel uses single precision (FP32), i.e. uses elements with a size of 4 bytes. Only consider the input and output vectors; you can ignore the loading of the constant parameters $n$ and $\alpha$ in your solution.
+The SGEMM driver provides six selectable implementations:
 
-    <!-- Your answer here --->
+| Number | Implementation | Main idea |
+| ---: | --- | --- |
+| `0` | Sequential CPU | Reference implementation |
+| `1` | Naive CUDA | One output element per thread |
+| `2` | Global-memory coalescing | Maps adjacent threads to adjacent output columns |
+| `3` | Shared-memory cache | Tiles both input matrices in shared memory |
+| `4` | 1D thread tiling | Computes multiple output rows per thread |
+| `5` | 2D thread tiling | Computes an output tile per thread using register accumulators |
 
-5. Determine an expression for the number of bytes is moved from/to host memory with each `cudaMemcpy`, in terms of $N$, the number of elements in each input vector. Assume the kernel uses single precision (FP32), i.e. uses elements with a size of 4 bytes.
+Every SGEMM result is checked against cuBLAS. The driver also prints the runtime relative to cuBLAS for the chosen matrix dimensions.
 
-    <!-- Your answer here --->
+### Depthwise Conv1D
 
-6. Research the theoretical compute bandwidth for the GPU you are running on. Running the SAXPY kernel (e.g. `./saxpy -n 1024`) will display the name of your GPU model. Assume the kernel uses single precision (FP32), i.e. uses elements with a size of 4 bytes. We recommend using [this site](https://www.techpowerup.com/gpu-specs/) for researching the specifications of GPUs. 
+The convolution kernel accepts an input of shape `(B, D, L)`, filters of shape `(D, K)`, and a bias of shape `(D)`. It uses stride 1, dilation 1, and `K / 2` implicit zero-padding so the output has the same shape as the input. Supported filter lengths are odd values up to 5.
 
-    <!-- Your answer here --->
+The test harness also builds a PyTorch extension from the same kernel and compares its correctness and performance with `torch.nn.Conv1d` using `groups=D`.
 
-7. Determine an expression for the number of FLOPs that the SAXPY kernel performs, in terms of $N$, the number of elements in each input vector.
+## Requirements
 
-    <!-- Your answer here --->
+- A CUDA-capable NVIDIA GPU
+- NVIDIA CUDA Toolkit with `nvcc` and cuBLAS
+- `clang++` (the compiler selected by the included `Makefile`)
+- GNU Make
+- Python 3.10 or newer
+- Python packages in `requirements.txt` (`torch` and `prettytable`)
+- Nsight Systems (`nsys`) for profiling GPUs with compute capability 7.0 or newer, or `nvprof` for older GPUs
 
-8. Determine the theoretical arithmetic intensity of the GPU model you're running on, in FLOPs/byte. Based on the displayed effective arithmetic intensity from the previous task, is your kernel compute or memory bound for $N = 10,000,000$? Why does this make sense, intuitively?
+The supplied configuration helper recognizes NVIDIA compute capabilities through 8.6.
 
-    <!-- Your answer here --->
+## Build
 
-## Part 1: SGEMM
+Clone the repository and compile all three executables:
 
-1. We'll first conceptually walk through how to work with row-major order matrices. For all of the below questions, assume that you are working with a $M \times N$ matrix, i.e. one with $M$ rows and $N$ columns.
+```bash
+git clone https://github.com/jqzhou233/CUDA-Accelerated-ML-Kernels.git
+cd CUDA-Accelerated-ML-Kernels
+make
+```
 
-    1. Determine an expression that gives the index $i$ in the 1D array representation of a matrix for an entry located at row $r$ and column $c$. (Note that $r$, $c$, and $i$ are all zero-indexed.)
+This creates `saxpy`, `sgemm`, and `conv1d` in the repository root. To remove them and rebuild from scratch:
 
-        <!-- Your answer here --->
+```bash
+make clean
+make
+```
 
-    2. Determine expressions that give (1) the row $r$ and (2) the column $c$ of an entry in the matrix located at index $i$ in its 1D array representation. (Note that $r$, $c$, and $i$ are all zero-indexed.)
+To inspect register and shared-memory usage during compilation, uncomment the `--ptxas-options=-v` line in the `Makefile` and rebuild.
 
-        <!-- Your answer here --->
+## Usage
 
-2. For the following questions, assume that we are performing SGEMM for a $M \times K$ matrix $A$, a $K \times N$ matrix $B$, and a $M \times N$ matrix $C$, just as described above.
+### SAXPY
 
-    1. Determine an expression for the number of bytes that the SGEMM algorithm reads from/stores to memory, in terms of $M$, $K$, and $N$. Assume that (1) matrix multiplication can be done by reading each input matrix once and writing down the output matrix once, (2) that the operation is fused (no intermediate computation is stored and then reread), and (3) that the kernel uses single precision (FP32), i.e. uses elements with a size of 4 bytes.
+```bash
+./saxpy -n 1000000
+```
 
-        <!-- Your answer here --->
+`-n` sets the number of elements in each vector. The default is 100,000,000 elements.
 
-    2. Determine an expression for the number of FLOPs that the SAXPY kernel performs, in terms of $M$, $K$, and $N$.
+### SGEMM
 
-        <!-- Your answer here --->
+```bash
+./sgemm 5 -M 1024 -K 1024 -N 1024
+```
 
-3. Based on the displayed effective arithmetic intensity from the previous task and the theoretical arithmetic intensity of the GPU model you're running on (that you determined in the warm-up), is the SGEMM algorithm compute or memory bound when $M = N = K = 1024$? Why does this make sense, intuitively?
+The positional argument selects an implementation from `0` through `5`. Matrices have shapes `A: M x K`, `B: K x N`, and `C: M x N`. All three dimensions default to 4096.
 
-    <!-- Your answer here --->
+For example, compare the shared-memory and 2D thread-tiled kernels on the same input:
 
-4. Given that each thread block computes a 32×32 block of the output $M \times N$ matrix $C$, derive the formulas for:
+```bash
+./sgemm 3 -M 1024 -K 1024 -N 1024
+./sgemm 5 -M 1024 -K 1024 -N 1024
+```
 
-    1. The number of thread blocks $B_x$ required along the `x`-dimension, corresponding to the rows of the output matrix. Your answer should be in terms of $M$ and/or $N$.
+### Depthwise Conv1D
 
-        <!-- Your answer here --->
+```bash
+./conv1d -B 1 -D 2048 -L 4096 -K 3
+```
 
-    2. The number of thread blocks $B_y$ required in the `y`-dimension, corresponding to the columns of the output matrix. Your answer should be in terms of $M$ and/or $N$.
+The flags specify batch size, channel depth, signal length, and filter length. Run any executable with `-h` to see its complete command-line help.
 
-        <!-- Your answer here --->
+The default problem sizes are intentionally large for performance measurement and can require substantial host and GPU memory. Start with the smaller examples above when checking a new setup.
 
-5. Recall that the kernel will perform SGEMM for a single entry of the output matrix. Determine expressions that give:
+## Testing and benchmarking
 
-    1. a unique row `r` of the output matrix, in terms of `gridDim.x`, `blockIdx.x`, `blockDim.x`, and/or `threadIdx.x`.
+Create a Python environment and install the test dependencies:
 
-        <!-- Your answer here --->
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
+```
 
-    2. a unique column `c` in terms of in terms of `gridDim.y`, `blockIdx.y`, `blockDim.y`, and/or `threadIdx.y`.
+Build the executables, then run an individual suite:
 
-        <!-- Your answer here --->
+```bash
+make
+python3 run_tests.py saxpy_correct
+python3 run_tests.py sgemm5
+python3 run_tests.py conv1d_correct
+```
 
-6. Let's explore how our memory access pattern changes with this optimization.
+Available suite selectors are:
 
-    1. In *our previous kernel*, how many times is an entry of $A$ loaded from *global memory*? an entry of $B$? Your answer should be in terms of $M$, $K$, and/or $N$.
+| Selector | What it runs |
+| --- | --- |
+| `saxpy_correct` | SAXPY correctness across several vector sizes |
+| `saxpy_perf` | Profile a 10-million-element SAXPY run |
+| `sgemm_all` | Correctness tests for SGEMM implementations 0–5 |
+| `sgemm0` … `sgemm5` | Correctness and detailed performance for selected implementations |
+| `sgemm_perf` | Performance comparison for all SGEMM implementations |
+| `nondivisible` | SGEMM correctness with dimensions that do not divide the tile sizes |
+| `conv1d_correct` | Depthwise Conv1D correctness across supported shapes and filters |
+| `conv1d_perf` | PyTorch correctness and performance comparison |
+| `all` | All correctness and performance suites |
 
-        <!-- Your answer here --->
+Multiple selectors can be passed in one command. With no selector, the test runner defaults to `all`:
 
-    2. In *this described kernel*, how many times is an entry of $A$ loaded from *global memory*? an entry of $B$? Your answer should be in terms of $M$, $K$, and/or $N$.
+```bash
+python3 run_tests.py saxpy_correct sgemm3 nondivisible
+python3 run_tests.py
+```
 
-        <!-- Your answer here --->
+Performance suites invoke `nsys` or `nvprof` automatically and may take significantly longer than a single executable run. `conv1d_perf` also compiles the PyTorch CUDA extension on first use.
 
-    3. In *this described kernel*, how many times is an entry of $A$ loaded from *shared memory*? an entry of $B$? Your answer should be in terms of $M$, $K$, and/or $N$.
+The included `make check ...` target forwards selectors to `run_tests.py`, but it expects a course-specific virtual environment at `~/cs1390-venv`. Use the direct Python commands above for a portable local setup, or update that path in the `Makefile`.
 
-        <!-- Your answer here --->
+## GPU configuration
 
-    4. Considering just your answers to the above questions, how much lower does the latency for a memory load from shared memory ($t_s$) have to be, compared to the latency for a memory load from global memory ($t_g$), for the runtime of our kernel to decrease compared to the previous one? (Assume no other overhead is contributing to runtime.) Your answer will be a fraction representing $t_g/t_s$.
+Use the helper script to print occupancy-related limits for the active GPU:
 
-        <!-- Your answer here --->
+```bash
+python3 query_config.py
+```
 
-7. Suppose we had a kernel that performs matrix addition, with the same distribution of threads and thread blocks - each thread performs the operation for one entry of the output matrix, and each thread block computes over a 32x32 block of the output matrix. Would such an optimization (loading chunks of the input matrices that a thread block operates over into shared memory, to then be computed over) provide any performance boost? Why or why not?
+The script reports values such as threads and warps per multiprocessor, shared memory, register capacity, and maximum block size for the detected compute capability.
 
-    <!-- Your answer here --->
+On Brown's Hydra cluster, `./interact` can be used to request an interactive GPU session before building or testing. This helper is cluster-specific and requires Slurm.
 
-8. Let's determine the occupancy of our previous kernel. To start with, we need to determine the resource requirements of our kernel:
-    1. The number of threads per thread block
-    2. The amount of shared memory each thread block allocates
-    3. The number of registers each thread requires
+## Repository layout
 
-    The first we already know is 1024 threads per thread block, as defined by our launch parameters. Your job is to determine the latter two requirements for your `sgemm_shared_mem_cache` kernel. 
-
-    To do so, uncomment the line `CCFLAGS += --ptxas-options=-v` in your `Makefile`, and recompile your `sgemm` executable by running `make clean all`. The PTX assembler will then output metadata about your compiled kernels, in particular the number of registers and amount of shared memory that each uses. (Consider what shared memory allocations the kernel makes - make sure the outputted number aligns with your expectation!)
-
-    <!-- Your answer here --->
-
-9. Using the three resource requirements you determined in the previous question, determine the maximum number of thread blocks that a single SM of the GPU you're running on can support, based on each constraint individually. That is:
-    - Calculate how many thread blocks a single SM could support if only the thread count were limiting (ignoring shared memory and registers).
-    - Calculate how many thread blocks a single SM could support if only shared memory were limiting (ignoring thread count and registers).
-    - Calculate how many thread blocks a single SM could support if only register usage were limiting (ignoring thread count and shared memory).
-
-    To help you, we've provided a script that provides all the hardware statistics of the GPU you're running on. To get them, run `python3 query_config.py`. Use these statistics along with your kernel's resource requirements to calculate how many thread blocks a single SM can support under each individual constraint. Be sure to show your work!
-
-    <!-- Your answer here --->
-
-10. In the previous question, you calculated the maximum number of thread blocks a single SM could support under each resource constraint (thread count, shared memory, and register usage). We calculated this constraint using the unit of thread blocks as work is scheduled on an SM at the granularity of thread blocks, not warps.
-
-    Now, you'll use your calculations to determine how many warps can be active on each SM. First, identify the limiting resource - that which determines the minimum number of thread blocks the SM can support. Then, using this number, calculate the total number of warps that can be scheduled at the same time on an SM, based on the limiting resource.
-
-    Using the statistics outputted by `query_config.py`, then determine the maximum possible number of warps that a single SM could support. Then, use these two values to determine the occupancy of your kernel! 
-
-    Your answer should provide (1) the number of warps that can be active on each SM at once, (2) which of the 3 resource constraints this was limited by, and (3) your calculated occupancy. Again, be sure to show your work for each of these answers!
-
-    <!-- Your answer here --->
-
-11. Suppose that we have a kernel where each thread computes one entry in $C$. How many entries of $A$, $B$, and $C$ does that thread have to load from (shared) memory? How many entries are loaded per computed result? Your answers should both be in terms of $M$, $K$, and/or $N$.
-
-    Suppose that we instead have a kernel where each thread computes $TM$ consecutive entries in the same column of $C$. How many entries of $A$, $B$, and $C$ does that thread have to load from (shared) memory? How many entries are loaded per computed result? Your answers should both be in terms of $M$, $K$, $N$, and/or $TM$.
-
-    How does the number of entries loaded made per computed result change between the two scenarios? How does arithmetic intensity change?  
-
-    <!-- Your answer here --->
-
-
-12. With this new configuration, how many threads should each thread block contain? Your answer should be in terms of $BM$, $BN$, $BK$, and/or $TM$.
-
-    <!-- Your answer here --->
-
-13. Suppose that we instead have a kernel where each thread computes a $TM \times TN$ section of $C$. How many total loads from $A$, $B$, and $C$ does that thread have to make from (shared) memory? How many loads are made per computed result? Your answers should both be in terms of $M$, $K$, $N$, $TM$, and/or $TN$.
-
-    Comparing your result to those from CQ 11, how does the number of entries loaded made per computed result change with this scenario? How does arithmetic intensity change?
-
-    <!-- Your answer here --->
-
-14. With this new configuration, how many threads should each thread block contain? Your answer should be in terms of $BM$, $BN$, $BK$, $TM$, and/or $TN$.
-
-    <!-- Your answer here --->
-
-## Part 2: 1D Convolution
-
-1. What is the GPU memory bandwidth for the T4? What is the single precision compute bandwidth for the T4? A datasheet for the NVIDIA T4 GPU can be found [at this link](https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/tesla-t4/t4-tensor-core-datasheet-951643.pdf).
-
-    <!-- Your answer here --->
-
-2. What is the theoretical arithmetic intensity for the T4, using the information above? Your answer should be given in FLOPs/byte.
-
-    <!-- Your answer here --->
-
-3. What is the total number of floating point operations required to compute the convolution?
-
-    <!-- Your answer here --->
-
-4. What is the total number of bytes accessed (read + written) to compute the convolution? For this question, assume that the input is first read from memory, padded, and the padded input is written back to memory. As our filter has a length of 3, we will have to pad the original input along the $L$ dimension with 4 zeros, 2 on both sides. The padded input, filter, and bias are then read from memory, the convolution is computed, and the output is then written back to memory.
-
-    <!-- Your answer here --->
-
-5. Using your answers from the previous two questions, what is the arithmetic intensity of the operation?
-
-    <!-- Your answer here --->
-
-6. Is this operation compute or memory bound on a T4 GPU? Justify your answer.
-
-    <!-- Your answer here --->
-
-7. Given your previous responses, why is having two separate kernels (instead of a single one): one for padding and another for computing the convolution a bad idea?
-
-    <!-- Your answer here --->
-
-8. As mentioned in lecture and part 1, there a few simple principles that can help us achieve good performance (fusion, tiling, pipelining, caching/recomputation, etc.). What opportunities exist to apply (1) fusion and (2) tiling to a CUDA kernel that implements 1D depthwise convolution?
-
-    <!-- Your answer here --->
-
-9. We want to expose enough parallel work to the GPU in order to achieve good performance. How will you parallelize the work in the algorithm (i.e. how will you split work along individual threads)?
-
-    <!-- Your answer here --->
+```text
+.
+├── vector_addition/
+│   └── saxpy.cu                 # SAXPY kernel and standalone driver
+├── matrix_multiply/
+│   ├── kernels.cuh              # CPU and CUDA SGEMM implementations
+│   └── sgemm.cu                 # SGEMM driver and cuBLAS validation
+├── depth_conv1d/
+│   ├── conv1d_kernel.cuh        # Depthwise Conv1D CUDA kernel
+│   ├── conv1d_cuda.cu           # Standalone Conv1D driver
+│   └── conv1d_pytorch.cu        # PyTorch extension binding
+├── cuda_error.cuh               # CUDA and cuBLAS error handling
+├── perf.py                      # FLOP and memory-traffic calculations
+├── query_config.py              # GPU resource-limit lookup
+├── run_tests.py                 # Correctness and performance suites
+└── Makefile
+```
